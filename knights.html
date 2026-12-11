@@ -6,9 +6,9 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Knowledge Knights · Standalone Mobile Client</title>
-  <link rel="stylesheet" href="https://www.gstatic.com/external_hosted/katex/dist/katex.min.css">
-  <script defer src="https://www.gstatic.com/external_hosted/katex/dist/katex.min.js"></script>
-  <script defer src="https://www.gstatic.com/external_hosted/katex/dist/contrib/mhchem.min.js"></script>
+  <link rel="stylesheet" href="https://www.gstatic.com/external_hosted/katex/dist/katex.min.css" crossorigin="anonymous" referrerpolicy="no-referrer">
+  <script defer src="https://www.gstatic.com/external_hosted/katex/dist/katex.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+  <script defer src="https://www.gstatic.com/external_hosted/katex/dist/contrib/mhchem.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
   <style>
     :root {
       --bg-deep: #0b0e17;
@@ -683,6 +683,29 @@
       color: var(--gold-soft);
     }
 
+    .arc-header-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .btn-arc-remove {
+      min-height: 24px;
+      padding: 2px 7px;
+      font-size: 0.72rem;
+      line-height: 1.2;
+      border-radius: 7px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+    }
+
+    .btn-arc-remove:hover {
+      border-color: rgba(239, 68, 68, 0.55);
+      color: var(--red);
+    }
+
     .mod-top-pills {
       display: inline-flex;
       align-items: center;
@@ -802,6 +825,10 @@
     .prereq-chip.met {
       color: var(--green);
       border-color: rgba(16, 185, 129, 0.4);
+    }
+
+    .prereq-chip.uncached {
+      cursor: default;
     }
 
     .mod-progress-box {
@@ -1725,6 +1752,25 @@
     const PHASE_FINAL_EXAM = 'FINAL_EXAM';
     const PHASE_COMPLETED = 'COMPLETED';
 
+    const SLUG_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+    const RESERVED_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+    function isValidSlugId(rawId) {
+      const id = String(rawId || '').trim();
+      return Boolean(id) && !RESERVED_OBJECT_KEYS.has(id) && SLUG_ID_PATTERN.test(id);
+    }
+
+    function sanitizeSlugKeyedObject(rawObj) {
+      const clean = {};
+      if (!rawObj || typeof rawObj !== 'object' || Array.isArray(rawObj)) return clean;
+      for (const [k, v] of Object.entries(rawObj)) {
+        if (isValidSlugId(k)) {
+          clean[k] = v;
+        }
+      }
+      return clean;
+    }
+
     const state = {
       activeTab: 'hall',
       selectedTagKey: '',
@@ -1755,6 +1801,7 @@
       },
       syncView: {
         importMode: 'merge', // 'merge' | 'replace'
+        importDraft: '',
         showRawJson: false,
         status: '',
         statusKind: 'info',
@@ -1842,13 +1889,13 @@
 
     async function loadLocalState() {
       const legacyModules = safeJsonParse(localStorage.getItem(STORAGE_KEYS.MODULES), {});
-      state.modulesById = legacyModules && typeof legacyModules === 'object' ? legacyModules : {};
+      state.modulesById = sanitizeSlugKeyedObject(legacyModules);
 
       const savedProfile = safeJsonParse(localStorage.getItem(STORAGE_KEYS.PROFILE), { badges: [] });
       state.profile = {
         badges: Array.isArray(savedProfile.badges) ? savedProfile.badges : [],
       };
-      state.sessions = safeJsonParse(localStorage.getItem(STORAGE_KEYS.SESSIONS), {});
+      state.sessions = sanitizeSlugKeyedObject(safeJsonParse(localStorage.getItem(STORAGE_KEYS.SESSIONS), {}));
       const savedPacks = safeJsonParse(localStorage.getItem(STORAGE_KEYS.PACKS), {});
       state.installedPacks = savedPacks && typeof savedPacks === 'object' ? savedPacks : {};
       const savedRepo = safeJsonParse(localStorage.getItem(STORAGE_KEYS.REPO_CONFIG), {});
@@ -1876,7 +1923,7 @@
       try {
         const idbModules = await idbGetModules();
         if (idbModules && typeof idbModules === 'object') {
-          state.modulesById = { ...state.modulesById, ...idbModules };
+          state.modulesById = { ...state.modulesById, ...sanitizeSlugKeyedObject(idbModules) };
         }
         if (Object.keys(state.modulesById).length > 0) {
           await idbSetModules(state.modulesById);
@@ -1984,7 +2031,8 @@
       return normalizeTagPath(tags).join(' / ');
     }
 
-    function buildOntologyTree() {
+    function buildOntologyTree(opts) {
+      const includeBadgeOnly = !opts || opts.includeBadgeOnly !== false;
       const nodesByKey = {};
       const rootMap = {};
 
@@ -2020,8 +2068,7 @@
 
       Object.values(state.modulesById).forEach(mod => {
         if (mod && Array.isArray(mod.tag_path)) {
-          const mastered = Boolean(badgesByMod[mod.id]) ||
-            (state.sessions[mod.id] && state.sessions[mod.id].phase === PHASE_COMPLETED);
+          const mastered = isModuleMastered(mod, badgesByMod);
           const chain = ensurePath(mod.tag_path);
           chain.forEach(node => {
             node.module_count += 1;
@@ -2040,10 +2087,20 @@
           if (seenBadgeIds.has(modId)) return;
           seenBadgeIds.add(modId);
         }
-        const chain = ensurePath(b.tag_path);
-        chain.forEach(node => {
-          node.badges += 1;
-        });
+        if (includeBadgeOnly) {
+          const chain = ensurePath(b.tag_path);
+          chain.forEach(node => {
+            node.badges += 1;
+          });
+        } else {
+          const clean = normalizeTagPath(b.tag_path);
+          for (let i = 0; i < clean.length; i++) {
+            const key = clean.slice(0, i + 1).join(' / ');
+            if (nodesByKey[key]) {
+              nodesByKey[key].badges += 1;
+            }
+          }
+        }
       });
 
       const allParentKeys = [];
@@ -2083,6 +2140,13 @@
         }
       });
       return map;
+    }
+
+    function isModuleMastered(mod, badgesByMod) {
+      if (!mod || !mod.id) return false;
+      const map = badgesByMod || earnedBadgeMap();
+      return Boolean(map[mod.id]) ||
+        (state.sessions[mod.id] && state.sessions[mod.id].phase === PHASE_COMPLETED);
     }
 
     function awardBadgeForModule(mod, awardedAtIso) {
@@ -2129,7 +2193,9 @@
       const id = String(raw.id || '').trim();
       const title = String(raw.title || '').trim();
       const summary = String(raw.summary || '').trim();
-      if (!id) throw new Error('Module is missing a valid "id".');
+      if (!isValidSlugId(id)) {
+        throw new Error(`Module has an invalid or reserved "id": "${id}".`);
+      }
       if (!title) throw new Error(`Module "${id}" is missing a "title".`);
       if (!Array.isArray(raw.sections) || raw.sections.length === 0) {
         throw new Error(`Module "${id}" must contain a non-empty "sections" array.`);
@@ -2191,6 +2257,11 @@
       const rawSeq = Number(raw.sequence_index);
       const sequenceIndex = Number.isInteger(rawSeq) && rawSeq > 0 ? rawSeq : 0;
 
+      const rawCurriculumId = String(raw.curriculum_id || '').trim();
+      const curriculumId = isValidSlugId(rawCurriculumId) ? rawCurriculumId : '';
+      const rawArcId = String(raw.arc_id || '').trim();
+      const arcId = isValidSlugId(rawArcId) ? rawArcId : '';
+
       return {
         id,
         title,
@@ -2198,11 +2269,11 @@
         tag_path: tagPath,
         tag_path_key: tagPathKey(tagPath),
         prerequisite_ids: Array.isArray(raw.prerequisite_ids)
-          ? raw.prerequisite_ids.map(p => String(p || '').trim()).filter(Boolean)
+          ? raw.prerequisite_ids.map(p => String(p || '').trim()).filter(isValidSlugId)
           : [],
-        curriculum_id: String(raw.curriculum_id || '').trim(),
+        curriculum_id: curriculumId,
         curriculum_title: String(raw.curriculum_title || '').trim(),
-        arc_id: String(raw.arc_id || '').trim(),
+        arc_id: arcId,
         arc_title: String(raw.arc_title || '').trim(),
         arc_sequence_index: arcSequenceIndex,
         sequence_index: sequenceIndex,
@@ -2617,7 +2688,7 @@
     }
 
     function collapseAllBranches() {
-      const { allParentKeys } = buildOntologyTree();
+      const { allParentKeys } = buildOntologyTree({ includeBadgeOnly: false });
       state.collapsedTagKeys = new Set(allParentKeys);
       savePrefs();
       renderApp();
@@ -2640,6 +2711,27 @@
       switchTab('quest');
     }
 
+    function pruneStaleSelectionAndActiveModule() {
+      const remaining = Object.values(state.modulesById);
+      if (!state.activeModuleId || !state.modulesById[state.activeModuleId]) {
+        state.activeModuleId = remaining.length > 0 ? remaining[0].id : null;
+      }
+      if (state.selectedTagKey) {
+        const hasMatch = remaining.some(mod => {
+          const key = (mod && mod.tag_path_key) || tagPathKey(mod && mod.tag_path);
+          return key === state.selectedTagKey || key.startsWith(state.selectedTagKey + ' / ');
+        });
+        if (!hasMatch) {
+          state.selectedTagKey = '';
+          state.hallScrollY = 0;
+        }
+      }
+      const remainingGroupKeys = new Set(remaining.map(moduleGroupKey).filter(Boolean));
+      state.collapsedArcKeys = new Set(
+        Array.from(state.collapsedArcKeys).filter(k => remainingGroupKeys.has(k))
+      );
+    }
+
     async function removeCachedModule(moduleId) {
       const mod = state.modulesById[moduleId];
       if (!mod) return;
@@ -2647,11 +2739,49 @@
         return;
       }
       delete state.modulesById[moduleId];
-      if (state.activeModuleId === moduleId) {
-        state.activeModuleId = Object.keys(state.modulesById)[0] || null;
-        savePrefs();
-      }
+      pruneStaleSelectionAndActiveModule();
+      savePrefs();
       await saveModules();
+      renderApp();
+    }
+
+    async function removeCachedArc(event, groupKey, arcLabel) {
+      if (event) {
+        event.stopPropagation();
+      }
+      if (Date.now() < state.hallReturnGuardUntil) return;
+      if (!groupKey) return;
+      const targets = Object.values(state.modulesById).filter(m => moduleGroupKey(m) === groupKey);
+      if (targets.length === 0) return;
+      const label = arcLabel || 'this arc';
+      if (!window.confirm(`Remove all ${targets.length} cached module(s) in "${label}" from this device? (Your earned Merit Badges and session progress will be kept.)`)) {
+        return;
+      }
+      targets.forEach(m => {
+        delete state.modulesById[m.id];
+      });
+      state.collapsedArcKeys.delete(groupKey);
+      pruneStaleSelectionAndActiveModule();
+      savePrefs();
+      await saveModules();
+      renderApp();
+    }
+
+    async function clearMasteredCachedModules() {
+      const badgesByMod = earnedBadgeMap();
+      const targets = Object.values(state.modulesById).filter(m => isModuleMastered(m, badgesByMod));
+      if (targets.length === 0) return;
+      if (!window.confirm(`Remove ${targets.length} mastered module(s) from this device's cache to free space? (Your earned Merit Badges and session history will be kept, and you can re-download them anytime.)`)) {
+        return;
+      }
+      targets.forEach(m => {
+        delete state.modulesById[m.id];
+      });
+      pruneStaleSelectionAndActiveModule();
+      savePrefs();
+      await saveModules();
+      state.repoBrowser.status = `✓ Cleared ${targets.length} mastered module(s) from device cache (all badges and session progress kept).`;
+      state.repoBrowser.error = '';
       renderApp();
     }
 
@@ -2744,11 +2874,10 @@
         return;
       }
 
-      const { roots, allParentKeys } = buildOntologyTree();
+      const { roots, allParentKeys } = buildOntologyTree({ includeBadgeOnly: false });
       const badgesByMod = earnedBadgeMap();
 
-      const isModMastered = (mod) => Boolean(badgesByMod[mod.id]) ||
-        (state.sessions[mod.id] && state.sessions[mod.id].phase === PHASE_COMPLETED);
+      const isModMastered = (mod) => isModuleMastered(mod, badgesByMod);
       const totalCompletedModules = allModules.filter(isModMastered).length;
       const allBranchesDone = allModules.length > 0 && totalCompletedModules === allModules.length;
       const allBranchesPillCls = allBranchesDone ? 'complete' : (allModules.length === 0 ? 'muted' : '');
@@ -2872,6 +3001,9 @@
               ? `<span class="curriculum-pill">${escapeHtml(currPillLabel)}</span>`
               : '';
             const safeKey = escapeJsAttr(g.key);
+            const removeArcBtnHtml = !g.isStandalone
+              ? `<button type="button" class="btn-arc-remove" title="Remove all cached modules in this arc (keeps earned badges &amp; progress)" aria-label="Remove arc from device cache" onclick="removeCachedArc(event, '${safeKey}', '${escapeJsAttr(g.arcLabel)}')">🗑️</button>`
+              : '';
             const bodyHtml = collapsed
               ? ''
               : `<div class="module-stack">
@@ -2885,7 +3017,10 @@
                     ${currPill}
                     <h3 class="arc-group-title">${escapeHtml(g.arcLabel)}</h3>
                   </div>
-                  <span class="arc-progress-pill ${allMastered ? 'done' : ''}">${stats.mastered} / ${stats.total} Mastered</span>
+                  <div class="arc-header-right">
+                    <span class="arc-progress-pill ${allMastered ? 'done' : ''}">${stats.mastered} / ${stats.total} Mastered</span>
+                    ${removeArcBtnHtml}
+                  </div>
                 </div>
                 ${bodyHtml}
               </section>
@@ -2956,14 +3091,16 @@
       if (Array.isArray(mod.prerequisite_ids) && mod.prerequisite_ids.length > 0) {
         let unmetCount = 0;
         const chips = mod.prerequisite_ids.map(pid => {
-          const met = Boolean(badgesByMod[pid]);
+          const badge = badgesByMod[pid];
+          const met = Boolean(badge);
           if (!met) unmetCount++;
           const targetMod = state.modulesById[pid];
-          const label = targetMod ? targetMod.title : pid;
+          const label = (targetMod && targetMod.title) || (badge && badge.module_title) || pid;
           const clickAttr = targetMod
             ? `onclick="openModuleQuest('${escapeJsAttr(pid)}')"`
             : '';
-          return `<span class="prereq-chip ${met ? 'met' : ''}" ${clickAttr}>${met ? '✓ ' : '○ '}${escapeHtml(label)}</span>`;
+          const uncachedCls = targetMod ? '' : ' uncached';
+          return `<span class="prereq-chip ${met ? 'met' : ''}${uncachedCls}" ${clickAttr}>${met ? '✓ ' : '○ '}${escapeHtml(label)}</span>`;
         }).join('');
         prereqHtml = `
           <div class="prereq-banner ${unmetCount > 0 ? 'unmet' : ''}">
@@ -3266,7 +3403,7 @@
 
     function renderLearningStage(stage, mod, sess, flatChunks) {
       const totalChunks = flatChunks.length;
-      if (sess.current_chunk_index >= totalChunks) {
+      if (sess.current_chunk_index >= totalChunks && !state.chunkCompletedReady) {
         startFinalExam(mod, sess);
         renderApp();
         return;
@@ -3394,7 +3531,7 @@
     }
 
     function renderFinalExamStage(stage, mod, sess) {
-      if (!Array.isArray(sess.exam_queue) || sess.exam_queue.length === 0) {
+      if ((!Array.isArray(sess.exam_queue) || sess.exam_queue.length === 0) && !state.examFeedback) {
         sess.phase = PHASE_COMPLETED;
         const completedAt = nowRfc3339();
         sess.completed_at = completedAt;
@@ -3463,11 +3600,13 @@
         `;
       }
 
+      const masteredCount = Math.max(0, Math.floor(Number(sess.exam_mastered_count) || 0));
+      const attemptsCount = Math.max(0, Math.floor(Number(sess.exam_total_attempts) || 0));
       stage.innerHTML = `
         <div class="panel-card" style="background:var(--bg-panel);display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;font-size:0.84rem">
-          <span>Mastered: <strong style="color:var(--green)">${sess.exam_mastered_count} / ${totalQ}</strong></span>
+          <span>Mastered: <strong style="color:var(--green)">${masteredCount} / ${totalQ}</strong></span>
           <span>Remaining: <strong style="color:var(--gold)">${sess.exam_queue.length}</strong></span>
-          <span>Attempts: <strong>${sess.exam_total_attempts}</strong></span>
+          <span>Attempts: <strong>${attemptsCount}</strong></span>
         </div>
 
         <div class="question-card">
@@ -3547,13 +3686,15 @@
     }
 
     function renderCompletedStage(stage, mod, sess) {
+      const modQuestions = Math.max(0, Math.floor(Number(mod.question_count) || 100));
+      const totalAttempts = Math.max(0, Math.floor(Number(sess.exam_total_attempts) || 0)) || modQuestions;
       stage.innerHTML = `
         <div class="panel-card gold-border" style="text-align:center;padding:26px 18px">
           <div style="font-size:3rem;line-height:1;margin-bottom:10px">🛡️</div>
           <h3 style="margin:0 0 8px;color:var(--gold-soft);font-size:1.3rem">Merit Badge Earned!</h3>
           <p style="margin:0 0 14px;color:var(--text-muted);font-size:0.92rem">
-            You have mastered all ${mod.question_count || 100} questions in <strong>${escapeHtml(mod.title)}</strong>
-            (${sess.exam_total_attempts || mod.question_count || 100} total Final Exam attempts).
+            You have mastered all ${modQuestions} questions in <strong>${escapeHtml(mod.title)}</strong>
+            (${totalAttempts} total Final Exam attempts).
           </p>
           <div style="display:flex;flex-direction:column;gap:9px;max-width:340px;margin:0 auto">
             <button type="button" class="btn-primary btn-block" onclick="switchTab('hall', event)">
@@ -3613,9 +3754,9 @@
 
     function isSafeZipPath(name) {
       const s = String(name || '');
-      if (!s || s.startsWith('/') || s.includes('\\')) return false;
+      if (!s || s.startsWith('/') || s.endsWith('/') || s.includes('\\')) return false;
       const parts = s.split('/');
-      return parts.every(p => p !== '..' && p !== '.');
+      return parts.every(p => p && p !== '..' && p !== '.' && !RESERVED_OBJECT_KEYS.has(p));
     }
 
     async function sha256HexBytes(u8) {
@@ -3635,34 +3776,57 @@
       const ds = new DecompressionStream('deflate-raw');
       const writer = ds.writable.getWriter();
       const reader = ds.readable.getReader();
+      let abortedByLimit = false;
       const readAll = async () => {
         const chunks = [];
         let total = 0;
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          if (value) {
-            total += value.byteLength;
-            if (total > 32 * 1024 * 1024) {
-              throw new Error('Archive entry exceeds maximum uncompressed size.');
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (value) {
+              total += value.byteLength;
+              if (total > 32 * 1024 * 1024) {
+                abortedByLimit = true;
+                const limitErr = new Error('Archive entry exceeds maximum uncompressed size.');
+                await reader.cancel(limitErr).catch(() => {});
+                throw limitErr;
+              }
+              chunks.push(value);
             }
-            chunks.push(value);
           }
+          const out = new Uint8Array(total);
+          let offset = 0;
+          for (const c of chunks) {
+            out.set(c, offset);
+            offset += c.byteLength;
+          }
+          return out;
+        } finally {
+          reader.releaseLock();
         }
-        const out = new Uint8Array(total);
-        let offset = 0;
-        for (const c of chunks) {
-          out.set(c, offset);
-          offset += c.byteLength;
-        }
-        return out;
       };
       const writeAll = async () => {
-        await writer.write(compressedBytes.slice());
-        await writer.close();
+        try {
+          if (!abortedByLimit) {
+            await writer.write(compressedBytes.slice());
+          }
+          if (!abortedByLimit) {
+            await writer.close();
+          }
+        } catch (err) {
+          if (!abortedByLimit) throw err;
+        } finally {
+          if (abortedByLimit) {
+            await writer.abort().catch(() => {});
+          }
+          writer.releaseLock();
+        }
       };
-      const [out] = await Promise.all([readAll(), writeAll()]);
-      return out;
+      const [readResult, writeResult] = await Promise.allSettled([readAll(), writeAll()]);
+      if (readResult.status === 'rejected') throw readResult.reason;
+      if (writeResult.status === 'rejected') throw writeResult.reason;
+      return readResult.value;
     }
 
     // Zero-dependency ZIP reader supporting Stored (0) and Deflate (8) entries
@@ -3703,9 +3867,17 @@
         }
       }
 
+      const MAX_ZIP_ENTRIES = 2048;
+      const MAX_ZIP_ENTRY_BYTES = 32 * 1024 * 1024;
+      const MAX_ZIP_TOTAL_BYTES = 256 * 1024 * 1024;
+      if (entryCount > MAX_ZIP_ENTRIES) {
+        throw new Error(`Archive contains too many entries (${entryCount}; max ${MAX_ZIP_ENTRIES}).`);
+      }
+
       const decoder = new TextDecoder('utf-8');
-      const entries = {};
+      const entries = Object.create(null);
       let cursor = cdOffset;
+      let totalUncompressedBytes = 0;
       for (let i = 0; i < entryCount; i++) {
         if (cursor + 46 > bytes.length || dv.getUint32(cursor, true) !== 0x02014b50) {
           throw new Error(`Invalid ZIP central directory entry at index ${i}.`);
@@ -3735,13 +3907,22 @@
         }
 
         const slice = bytes.subarray(dataStart, dataEnd);
+        let entryBytes;
         if (method === 0) {
-          entries[name] = slice;
+          if (slice.byteLength > MAX_ZIP_ENTRY_BYTES) {
+            throw new Error(`Archive entry "${name}" exceeds maximum uncompressed size.`);
+          }
+          entryBytes = slice;
         } else if (method === 8) {
-          entries[name] = await inflateRawBytes(slice);
+          entryBytes = await inflateRawBytes(slice);
         } else {
           throw new Error(`Unsupported ZIP compression method ${method} for "${name}".`);
         }
+        totalUncompressedBytes += entryBytes.byteLength;
+        if (totalUncompressedBytes > MAX_ZIP_TOTAL_BYTES) {
+          throw new Error('Archive exceeds maximum total uncompressed size.');
+        }
+        entries[name] = entryBytes;
       }
       return entries;
     }
@@ -3764,7 +3945,7 @@
         throw new Error('Unsupported or empty .kkpack manifest.json.');
       }
 
-      const arcSeqByArcId = {};
+      const arcSeqByArcId = Object.create(null);
       if (entries['roadmap.json']) {
         try {
           const roadmapObj = JSON.parse(decoder.decode(entries['roadmap.json']));
@@ -3772,7 +3953,7 @@
             roadmapObj.arcs.forEach(a => {
               const aid = String((a && a.arc_id) || '').trim();
               const seq = Number(a && a.sequence_index);
-              if (aid && Number.isInteger(seq) && seq > 0) {
+              if (isValidSlugId(aid) && Number.isInteger(seq) && seq > 0) {
                 arcSeqByArcId[aid] = seq;
               }
             });
@@ -3785,7 +3966,7 @@
         manifest.arcs.forEach(a => {
           const aid = String((a && a.arc_id) || '').trim();
           const seq = Number(a && a.arc_sequence_index);
-          if (aid && Number.isInteger(seq) && seq > 0 && !arcSeqByArcId[aid]) {
+          if (isValidSlugId(aid) && Number.isInteger(seq) && seq > 0 && !arcSeqByArcId[aid]) {
             arcSeqByArcId[aid] = seq;
           }
         });
@@ -3793,9 +3974,13 @@
 
       const modules = [];
       for (const entry of manifest.modules) {
-        const modBytes = entries[entry.path];
+        const entryPath = String((entry && entry.path) || '');
+        if (!isSafeZipPath(entryPath)) {
+          throw new Error(`Unsafe module path in manifest: "${entryPath}".`);
+        }
+        const modBytes = entries[entryPath];
         if (!modBytes) {
-          throw new Error(`Module "${entry.id}" missing at "${entry.path}".`);
+          throw new Error(`Module "${entry.id}" missing at "${entryPath}".`);
         }
         if (entry.sha256) {
           const gotHash = await sha256HexBytes(modBytes);
@@ -3959,15 +4144,17 @@
           try {
             const catData = await catResp.json();
             if (catData && catData.format_version === 1 && Array.isArray(catData.packs)) {
-              const enrichedPacks = catData.packs.map((p, idx) => {
-                const packRelPath = parsed.path ? `${parsed.path}/${p.path}` : p.path;
-                return {
-                  ...p,
-                  _idx: idx,
-                  pack_key: `${p.kind || 'curriculum'}:${p.domain_slug || 'general'}/${p.id}`,
-                  download_url: buildGitHubRawUrl(parsed.ownerRepo, effectiveBranch, packRelPath),
-                };
-              });
+              const enrichedPacks = catData.packs
+                .filter(p => p && typeof p === 'object' && isSafeZipPath(p.path))
+                .map((p, idx) => {
+                  const packRelPath = parsed.path ? `${parsed.path}/${p.path}` : p.path;
+                  return {
+                    ...p,
+                    _idx: idx,
+                    pack_key: `${p.kind || 'curriculum'}:${p.domain_slug || 'general'}/${p.id}`,
+                    download_url: buildGitHubRawUrl(parsed.ownerRepo, effectiveBranch, packRelPath),
+                  };
+                });
               const totalBytes = enrichedPacks.reduce((acc, p) => acc + (Number(p.size_bytes) || 0), 0);
               state.repoBrowser.catalog = {
                 ...catData,
@@ -4401,16 +4588,18 @@
                  }).join('')}
                </div>`
             : '';
+          const modCount = Math.max(0, Math.floor(Number(p.module_count) || 0));
+          const packIdx = Math.max(0, Math.floor(Number(p._idx) || 0));
           return `
             <div class="catalog-pack-card ${st.state === 'up_to_date' ? 'up-to-date' : ''}">
               <div class="catalog-pack-top">
                 <div style="min-width:0;flex:1">
                   <div class="catalog-pack-title">${escapeHtml(p.title || p.id)}${chipHtml}</div>
                   <div class="catalog-pack-meta">
-                    ${p.module_count} module(s) · ${arcCount} arc(s) · ${sizeStr} · ${st.cachedCount}/${st.totalCount} cached
+                    ${modCount} module(s) · ${arcCount} arc(s) · ${sizeStr} · ${st.cachedCount}/${st.totalCount} cached
                   </div>
                 </div>
-                <button type="button" class="btn-sm ${btnClass}" style="flex-shrink:0" ${loading ? 'disabled' : ''} onclick="downloadCatalogPackByIndex(${p._idx})">
+                <button type="button" class="btn-sm ${btnClass}" style="flex-shrink:0" ${loading ? 'disabled' : ''} onclick="downloadCatalogPackByIndex(${packIdx})">
                   ${btnLabel}
                 </button>
               </div>
@@ -4426,10 +4615,11 @@
         `;
       }).join('');
 
+      const totalModulesCount = Math.max(0, Math.floor(Number(catalog.total_modules) || 0));
       return `
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-top:14px">
           <span style="font-size:0.8rem;color:var(--text-muted);font-weight:700">
-            📦 ${packs.length} .kkpack Bundle(s) · ${catalog.total_modules || 0} Modules · ${formatByteSize(totalBytes)}
+            📦 ${packs.length} .kkpack Bundle(s) · ${totalModulesCount} Modules · ${formatByteSize(totalBytes)}
           </span>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
             ${outdatedPacks.length > 0 && outdatedPacks.length < packs.length ? `
@@ -4472,6 +4662,7 @@
 
     function renderLibraryTab(container) {
       const rb = state.repoBrowser;
+      const badgesByMod = earnedBadgeMap();
       const cachedMods = Object.values(state.modulesById).sort((a, b) => {
         const cA = (a.curriculum_title || a.curriculum_id || a.tag_path_key || '').toLowerCase();
         const cB = (b.curriculum_title || b.curriculum_id || b.tag_path_key || '').toLowerCase();
@@ -4487,6 +4678,8 @@
         if (seqA !== seqB) return seqA - seqB;
         return (a.title || '').localeCompare(b.title || '');
       });
+
+      const masteredCachedCount = cachedMods.filter(m => isModuleMastered(m, badgesByMod)).length;
 
       let filesHtml = '';
       if (rb.catalog && Array.isArray(rb.catalog.packs) && rb.catalog.packs.length > 0) {
@@ -4621,20 +4814,28 @@
         <section class="panel-card">
           <div class="section-heading">
             <h2>💾 Cached on This Device</h2>
-            <span>${cachedMods.length} Module(s)</span>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end">
+              <span>${cachedMods.length} Module(s)</span>
+              ${masteredCachedCount > 0
+                ? `<button type="button" class="btn-sm" onclick="clearMasteredCachedModules()" title="Remove completed modules from local cache while keeping all earned badges and progress">🧹 Clear Mastered (${masteredCachedCount})</button>`
+                : ''}
+            </div>
           </div>
           ${cachedMods.length === 0
             ? `<p style="margin:0;font-size:0.84rem;color:var(--text-muted)">No modules cached yet.</p>`
             : `<div class="repo-file-list">
                  ${cachedMods.map(m => {
                    const safeId = escapeJsAttr(m.id);
+                   const masteredChip = isModuleMastered(m, badgesByMod)
+                     ? '<span class="cached-chip">✓ Mastered</span>'
+                     : '';
                    const lineageSub = (m.arc_title || m.curriculum_title)
                      ? `${m.curriculum_title && m.curriculum_title !== m.arc_title ? m.curriculum_title + ' · ' : ''}${m.arc_sequence_index > 0 ? 'Arc ' + m.arc_sequence_index + ': ' : ''}${m.arc_title || m.curriculum_title}${m.sequence_index > 0 ? ' · Part ' + m.sequence_index : ''}`
                      : m.tag_path_key;
                    return `
                      <div class="repo-file-item">
                        <div class="repo-file-meta">
-                         <div class="repo-file-name">${escapeHtml(m.title)}</div>
+                         <div class="repo-file-name">${escapeHtml(m.title)}${masteredChip}</div>
                          <div class="repo-file-sub">${escapeHtml(lineageSub)} · ${m.chunk_count} chunks</div>
                        </div>
                        <div style="display:flex;gap:6px">
@@ -4727,13 +4928,21 @@
     function sessionProgressScore(s) {
       if (!s || typeof s !== 'object') return [0, 0, 0];
       if (s.phase === PHASE_COMPLETED) {
-        return [3, s.exam_mastered_count || 100, s.exam_total_attempts || 0];
+        return [
+          3,
+          Math.max(0, Math.floor(Number(s.exam_mastered_count) || 0)),
+          Math.max(0, Math.floor(Number(s.exam_total_attempts) || 0)),
+        ];
       }
       if (s.phase === PHASE_FINAL_EXAM) {
-        return [2, s.exam_mastered_count || 0, s.exam_total_attempts || 0];
+        return [
+          2,
+          Math.max(0, Math.floor(Number(s.exam_mastered_count) || 0)),
+          Math.max(0, Math.floor(Number(s.exam_total_attempts) || 0)),
+        ];
       }
       const answeredLen = Array.isArray(s.answered_in_chunk) ? s.answered_in_chunk.length : 0;
-      return [1, s.current_chunk_index || 0, answeredLen];
+      return [1, Math.max(0, Math.floor(Number(s.current_chunk_index) || 0)), answeredLen];
     }
 
     function isSessionFurtherAhead(candidate, current) {
@@ -4747,13 +4956,89 @@
       return false;
     }
 
+    function sanitizeImportedBadge(rawBadge, idx) {
+      if (!rawBadge || typeof rawBadge !== 'object') {
+        throw new Error(`Invalid badge entry at index ${idx}.`);
+      }
+      const modId = String(rawBadge.module_id || '').trim();
+      if (!isValidSlugId(modId)) {
+        throw new Error(`Badge at index ${idx} has invalid module_id "${modId}".`);
+      }
+      return {
+        module_id: modId,
+        module_title: String(rawBadge.module_title || modId).trim() || modId,
+        tag_path: normalizeTagPath(rawBadge.tag_path),
+        awarded_at: String(rawBadge.awarded_at || nowRfc3339()).trim() || nowRfc3339(),
+      };
+    }
+
+    function sanitizeImportedSession(mapKey, rawSess) {
+      if (!rawSess || typeof rawSess !== 'object') return null;
+      const modId = String(rawSess.module_id || mapKey || '').trim();
+      if (!isValidSlugId(modId)) {
+        throw new Error(`Session has invalid module_id "${modId}".`);
+      }
+      const rawPhase = String(rawSess.phase || '').trim();
+      const phase = rawPhase || PHASE_LEARNING;
+      if (phase !== PHASE_LEARNING && phase !== PHASE_FINAL_EXAM && phase !== PHASE_COMPLETED) {
+        throw new Error(`Session for module "${modId}" has invalid phase "${phase}".`);
+      }
+      const answeredInChunk = Array.isArray(rawSess.answered_in_chunk)
+        ? Array.from(new Set(rawSess.answered_in_chunk.map(q => String(q || '').trim()).filter(Boolean)))
+        : [];
+      const examQueue = Array.isArray(rawSess.exam_queue)
+        ? rawSess.exam_queue
+            .filter(entry => entry && typeof entry === 'object' && String(entry.question_id || '').trim())
+            .map(entry => {
+              const out = { question_id: String(entry.question_id).trim() };
+              if (Array.isArray(entry.choice_order) && entry.choice_order.length === 4) {
+                const nums = entry.choice_order.map(n => Number(n));
+                const validPerm = nums.every(n => Number.isInteger(n) && n >= 0 && n < 4) && new Set(nums).size === 4;
+                if (validPerm) out.choice_order = nums;
+              }
+              return out;
+            })
+        : [];
+      return {
+        module_id: modId,
+        phase,
+        current_chunk_index: Math.max(0, Math.floor(Number(rawSess.current_chunk_index) || 0)),
+        answered_in_chunk: answeredInChunk,
+        exam_queue: examQueue,
+        exam_mastered_count: Math.max(0, Math.floor(Number(rawSess.exam_mastered_count) || 0)),
+        exam_total_attempts: Math.max(0, Math.floor(Number(rawSess.exam_total_attempts) || 0)),
+        started_at: String(rawSess.started_at || '').trim(),
+        last_studied_at: String(rawSess.last_studied_at || '').trim(),
+        completed_at: String(rawSess.completed_at || '').trim(),
+      };
+    }
+
     function applyImportedPayload(data, mode) {
-      const incomingBadges = (data.profile && Array.isArray(data.profile.badges))
+      const rawBadges = (data.profile && Array.isArray(data.profile.badges))
         ? data.profile.badges
         : [];
-      const incomingSessions = (data.sessions && typeof data.sessions === 'object')
+      const rawSessions = (data.sessions && typeof data.sessions === 'object' && !Array.isArray(data.sessions))
         ? data.sessions
         : {};
+
+      // Pre-validate and sanitize all incoming badges and sessions before mutating state.
+      const seenIncomingBadges = new Set();
+      const incomingBadges = [];
+      rawBadges.forEach((b, idx) => {
+        const clean = sanitizeImportedBadge(b, idx);
+        if (!seenIncomingBadges.has(clean.module_id)) {
+          seenIncomingBadges.add(clean.module_id);
+          incomingBadges.push(clean);
+        }
+      });
+
+      const incomingSessions = {};
+      Object.entries(rawSessions).forEach(([mapKey, rawSess]) => {
+        const clean = sanitizeImportedSession(mapKey, rawSess);
+        if (clean) {
+          incomingSessions[clean.module_id] = clean;
+        }
+      });
 
       if (mode === 'replace') {
         state.profile = { badges: incomingBadges };
@@ -4775,15 +5060,9 @@
           if (b && b.module_id) mergedBadgesById[b.module_id] = { ...b };
         });
         incomingBadges.forEach(b => {
-          if (!b || !b.module_id) return;
           const existing = mergedBadgesById[b.module_id];
           if (!existing) {
-            mergedBadgesById[b.module_id] = {
-              module_id: String(b.module_id),
-              module_title: String(b.module_title || b.module_id),
-              tag_path: normalizeTagPath(b.tag_path),
-              awarded_at: String(b.awarded_at || nowRfc3339()),
-            };
+            mergedBadgesById[b.module_id] = { ...b };
           } else if (b.awarded_at && (!existing.awarded_at || compareIsoTimestamps(b.awarded_at, existing.awarded_at) < 0)) {
             existing.awarded_at = b.awarded_at;
           }
@@ -4793,7 +5072,6 @@
         // Smart Merge sessions: keep whichever session per module has progressed further,
         // preserving the earliest started_at and latest last_studied_at across copies.
         Object.entries(incomingSessions).forEach(([modId, incSess]) => {
-          if (!incSess || typeof incSess !== 'object') return;
           const localSess = state.sessions[modId];
           const mergedStartedAt = earliestTimestamp(localSess && localSess.started_at, incSess.started_at);
           const mergedLastStudiedAt = latestTimestamp(localSess && localSess.last_studied_at, incSess.last_studied_at);
@@ -4852,10 +5130,15 @@
 
     function handleImportTransferCode() {
       const box = document.getElementById('importCodeBox');
-      const raw = box ? box.value : '';
+      const raw = box ? box.value : (state.syncView.importDraft || '');
+      state.syncView.importDraft = raw;
       try {
         const data = parseTransferString(raw);
+        if (state.syncView.importMode === 'replace' && !window.confirm('Replace all local Merit Badges and module sessions with this imported snapshot?')) {
+          return;
+        }
         applyImportedPayload(data, state.syncView.importMode);
+        state.syncView.importDraft = '';
         const badgeCount = (state.profile.badges || []).length;
         const sessCount = Object.keys(state.sessions || {}).length;
         state.syncView.status = `✓ Imported successfully (${state.syncView.importMode === 'merge' ? 'Smart Merge' : 'Replace All'}): ${badgeCount} Badge(s), ${sessCount} Module Session(s).`;
@@ -4922,7 +5205,7 @@
 
           <div class="field-group">
             <label for="importCodeBox">Paste Transfer Code or JSON</label>
-            <textarea id="importCodeBox" rows="4" placeholder="Paste KK1:... transfer code here"></textarea>
+            <textarea id="importCodeBox" rows="4" placeholder="Paste KK1:... transfer code here" oninput="state.syncView.importDraft = this.value">${escapeHtml(state.syncView.importDraft || '')}</textarea>
           </div>
 
           <button type="button" class="btn-blue btn-block" onclick="handleImportTransferCode()">
