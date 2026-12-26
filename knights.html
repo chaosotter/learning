@@ -6,9 +6,10 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Knowledge Knights · Standalone Mobile Client</title>
-  <link rel="stylesheet" href="https://www.gstatic.com/external_hosted/katex/dist/katex.min.css" crossorigin="anonymous" referrerpolicy="no-referrer">
-  <script defer src="https://www.gstatic.com/external_hosted/katex/dist/katex.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
-  <script defer src="https://www.gstatic.com/external_hosted/katex/dist/contrib/mhchem.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+  <!-- Omit crossorigin="anonymous": gstatic external_hosted/katex JS/CSS lack ACAO headers (fonts include ACAO: *). -->
+  <link rel="stylesheet" href="https://www.gstatic.com/external_hosted/katex/dist/katex.min.css" referrerpolicy="no-referrer">
+  <script defer src="https://www.gstatic.com/external_hosted/katex/dist/katex.min.js" referrerpolicy="no-referrer"></script>
+  <script defer src="https://www.gstatic.com/external_hosted/katex/dist/contrib/mhchem.min.js" referrerpolicy="no-referrer"></script>
   <style>
     :root {
       --bg-deep: #0b0e17;
@@ -1125,11 +1126,62 @@
       font-weight: 700;
     }
 
+    .kk-diagram {
+      margin: 14px auto;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: rgba(15, 23, 42, 0.78);
+      border: 1px solid var(--border);
+      text-align: center;
+    }
+
+    .kk-diagram-title {
+      font-size: 0.85rem;
+      font-weight: 700;
+      color: var(--gold-soft);
+      margin-bottom: 6px;
+    }
+
+    .kk-diagram img {
+      display: block;
+      max-width: 100%;
+      max-height: 440px;
+      width: auto;
+      height: auto;
+      margin: 0 auto;
+      border-radius: 6px;
+    }
+
+    .kk-diagram figcaption {
+      margin-top: 7px;
+      font-size: 0.82rem;
+      color: var(--text-muted);
+      line-height: 1.45;
+      text-align: center;
+    }
+
+    .kk-diagram-fallback {
+      font-size: 0.84rem;
+      color: var(--text-muted);
+      font-style: italic;
+      margin: 6px 0;
+    }
+
     .math-display {
       overflow-x: auto;
       padding: 8px 4px;
       margin: 8px 0;
       text-align: center;
+    }
+
+    .math-fallback {
+      font-family: Georgia, Cambria, "Times New Roman", serif;
+      color: inherit;
+    }
+
+    .math-fb-rm {
+      font-style: normal;
+      font-family: inherit;
     }
 
     .audit-note {
@@ -2233,10 +2285,24 @@
               explanation: String(q.explanation || ''),
             };
           });
+          const diagrams = Array.isArray(ch.diagrams)
+            ? ch.diagrams
+                .filter(d => d && typeof d === 'object' && String(d.id || '').trim() !== '')
+                .map(d => ({
+                  id: String(d.id || '').trim(),
+                  kind: String(d.kind || 'splain'),
+                  title: String(d.title || ''),
+                  caption: String(d.caption || ''),
+                  alt_text: String(d.alt_text || ''),
+                  source: String(d.source || ''),
+                  svg: String(d.svg || ''),
+                }))
+            : [];
           return {
             id: String(ch.id || `ch_${chunkCount}`),
             title: String(ch.title || `Chunk ${chunkCount}`),
             content_markdown: String(ch.content_markdown || ''),
+            ...(diagrams.length > 0 ? { diagrams } : {}),
             questions,
             last_audit: ch.last_audit || null,
           };
@@ -2450,6 +2516,81 @@
       );
     }
 
+    function formatFallbackMathHtml(rawTex) {
+      let s = escapeHtml(String(rawTex || '').trim());
+      if (!s) return '';
+      s = s.replace(/\\&amp;/g, '&amp;');
+      s = s.replace(/\\\{/g, '&#123;').replace(/\\\}/g, '&#125;');
+      s = s.replace(/\\_/g, '&#95;');
+      s = s.replace(/\\([\$%#])/g, '$1');
+      s = s.replace(/\\(?:,|;|:)/g, '&#8201;');
+      s = s.replace(/\\!/g, '');
+      s = s.replace(/\\ /g, '&nbsp;');
+      s = s.replace(/\\qquad\s*/g, '&emsp;&emsp;');
+      s = s.replace(/\\quad\s*/g, '&emsp;');
+      s = s.replace(/\^\s*\{\s*\\circ\s*\}|\^\s*\\circ\b/g, '&deg;');
+      s = s.replace(/\\(?:left|right)\s*\./g, '');
+      s = s.replace(/\\(?:left|right)\s*/g, '');
+      s = s.replace(/\\ce\s*\{([^{}]*)\}/g, (_m, body) => {
+        const chem = body
+          .replace(/&lt;-&gt;|&lt;=&gt;/g, '&harr;')
+          .replace(/-&gt;/g, '&rarr;')
+          .replace(/([A-Za-z)])(\d+)/g, '$1<sub>$2</sub>');
+        return `<span class="math-fb-rm">${chem}</span>`;
+      });
+      s = s.replace(/\\(?:text|mathrm|textrm|operatorname)\s*\{([^{}]*)\}/g, (_m, body) => {
+        const txt = body.replace(/---/g, '&mdash;').replace(/--/g, '&ndash;');
+        return `<span class="math-fb-rm">${txt}</span>`;
+      });
+      s = s.replace(/\\(?:textbf|mathbf)\s*\{([^{}]*)\}/g, (_m, body) => {
+        const txt = body.replace(/---/g, '&mdash;').replace(/--/g, '&ndash;');
+        return `<strong class="math-fb-rm">${txt}</strong>`;
+      });
+      s = s.replace(/\\(?:textit|mathit)\s*\{([^{}]*)\}/g, '<em>$1</em>');
+      s = s.replace(/\\bar\s*\{([^{}])\}/g, '$1&#x0304;');
+      s = s.replace(/\\hat\s*\{([^{}])\}/g, '$1&#x0302;');
+      s = s.replace(/\\vec\s*\{([^{}])\}/g, '$1&#x20D7;');
+      for (let pass = 0; pass < 3; pass++) {
+        s = s.replace(/\\sqrt\s*\{([^{}]*)\}/g, '&radic;($1)');
+        s = s.replace(/\\(?:d|t)?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g, '($1)/($2)');
+      }
+      const syms = {
+        times: '&times;', div: '&divide;', cdot: '&middot;', pm: '&plusmn;', mp: '&#x2213;',
+        neq: '&ne;', ne: '&ne;', approx: '&asymp;', equiv: '&equiv;', sim: '&sim;',
+        leq: '&le;', le: '&le;', geq: '&ge;', ge: '&ge;',
+        to: '&rarr;', rightarrow: '&rarr;', leftarrow: '&larr;', leftrightarrow: '&harr;',
+        implies: '&rArr;', Rightarrow: '&rArr;', Leftarrow: '&lArr;', iff: '&hArr;',
+        infty: '&infin;', propto: '&prop;', circ: '&deg;',
+        in: '&isin;', notin: '&notin;', subset: '&sub;', subseteq: '&sube;',
+        cup: '&cup;', cap: '&cap;', forall: '&forall;', exists: '&exist;',
+        nabla: '&nabla;', partial: '&part;', sum: '&sum;', prod: '&prod;', int: '&int;',
+        alpha: '&alpha;', beta: '&beta;', gamma: '&gamma;', delta: '&delta;',
+        epsilon: '&epsilon;', theta: '&theta;', lambda: '&lambda;', mu: '&mu;',
+        nu: '&nu;', pi: '&pi;', rho: '&rho;', sigma: '&sigma;', tau: '&tau;',
+        phi: '&phi;', chi: '&chi;', psi: '&psi;', omega: '&omega;',
+        Delta: '&Delta;', Gamma: '&Gamma;', Theta: '&Theta;', Lambda: '&Lambda;',
+        Pi: '&Pi;', Sigma: '&Sigma;', Phi: '&Phi;', Psi: '&Psi;', Omega: '&Omega;',
+        sin: '<span class="math-fb-rm">sin</span>',
+        cos: '<span class="math-fb-rm">cos</span>',
+        tan: '<span class="math-fb-rm">tan</span>',
+        log: '<span class="math-fb-rm">log</span>',
+        ln: '<span class="math-fb-rm">ln</span>',
+        exp: '<span class="math-fb-rm">exp</span>',
+        lim: '<span class="math-fb-rm">lim</span>',
+        min: '<span class="math-fb-rm">min</span>',
+        max: '<span class="math-fb-rm">max</span>',
+        gcd: '<span class="math-fb-rm">gcd</span>',
+        mod: '<span class="math-fb-rm">mod</span>',
+      };
+      s = s.replace(/\\([A-Za-z]+)/g, (_m, name) => Object.prototype.hasOwnProperty.call(syms, name) ? syms[name] : name);
+      s = s.replace(/_\{([^{}]*)\}/g, '<sub>$1</sub>');
+      s = s.replace(/_([A-Za-z0-9])/g, '<sub>$1</sub>');
+      s = s.replace(/\^\{([^{}]*)\}/g, '<sup>$1</sup>');
+      s = s.replace(/\^([A-Za-z0-9+\-])/g, '<sup>$1</sup>');
+      s = s.replace(/[{}]/g, '');
+      return `<span class="math-fallback">${s}</span>`;
+    }
+
     function renderMathJax(tex, displayMode) {
       const trimmed = String(tex || '').trim();
       if (window.katex && typeof window.katex.renderToString === 'function') {
@@ -2460,10 +2601,10 @@
             strict: false,
           });
         } catch (_e) {
-          return `<code>${escapeHtml(trimmed)}</code>`;
+          return formatFallbackMathHtml(trimmed);
         }
       }
-      return `<code>${escapeHtml(trimmed)}</code>`;
+      return formatFallbackMathHtml(trimmed);
     }
 
     function formatInlineMarkdown(rawText) {
@@ -2483,12 +2624,45 @@
       return html;
     }
 
-    function renderMarkdown(md) {
-      if (!md) return '';
+    function svgToDataUri(svgStr) {
+      if (typeof svgStr !== 'string') return '';
+      const trimmed = svgStr.trim();
+      if (!trimmed.startsWith('<svg')) return '';
+      return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(trimmed);
+    }
+
+    function renderDiagramFigure(diag) {
+      if (!diag || typeof diag !== 'object') return '';
+      const diagId = String(diag.id || '').trim();
+      const titleHtml = diag.title
+        ? `<div class="kk-diagram-title">${formatInlineMarkdown(String(diag.title))}</div>`
+        : '';
+      const altText = String(diag.alt_text || diag.title || 'Diagram');
+      const dataUri = svgToDataUri(diag.svg);
+      const mediaHtml = dataUri
+        ? `<img src="${escapeHtml(dataUri)}" alt="${escapeHtml(altText)}" loading="lazy" />`
+        : `<p class="kk-diagram-fallback">${escapeHtml(altText)}</p>`;
+      const captionHtml = diag.caption
+        ? `<figcaption>${formatInlineMarkdown(String(diag.caption))}</figcaption>`
+        : '';
+      return `<figure class="kk-diagram" data-diagram-id="${escapeHtml(diagId)}">${titleHtml}${mediaHtml}${captionHtml}</figure>`;
+    }
+
+    function renderMarkdown(md, diagrams) {
+      const diagList = Array.isArray(diagrams) ? diagrams.filter(d => d && typeof d === 'object' && String(d.id || '').trim() !== '') : [];
+      const diagMap = new Map();
+      for (const d of diagList) {
+        const id = String(d.id).trim();
+        if (!diagMap.has(id)) diagMap.set(id, d);
+      }
+      const renderedDiagIds = new Set();
+
+      if (!md && diagList.length === 0) return '';
       const mathBlocks = [];
       const codeBlocks = [];
+      const diagBlocks = [];
 
-      let text = String(md).replace(/\r\n/g, '\n');
+      let text = md ? String(md).replace(/\r\n/g, '\n') : '';
 
       // Extract fenced code blocks first.
       text = text.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_m, _lang, code) => {
@@ -2504,8 +2678,22 @@
         return `\n\n@@MATH_BLOCK_${idx}@@\n\n`;
       });
 
+      // Extract standalone ![[diag_id]] placeholders outside code and math blocks.
+      if (diagMap.size > 0) {
+        text = text.replace(/(?:^|\n)[ \t]*!\[\[([^\[\]\n]+)\]\][ \t]*(?=\n|$)/g, (full, rawId) => {
+          const refId = String(rawId || '').trim();
+          if (!diagMap.has(refId) || renderedDiagIds.has(refId)) {
+            return full;
+          }
+          const idx = diagBlocks.length;
+          diagBlocks.push(renderDiagramFigure(diagMap.get(refId)));
+          renderedDiagIds.add(refId);
+          return `\n\n@@DIAGRAM_BLOCK_${idx}@@\n\n`;
+        });
+      }
+
       const blocks = text.split(/\n{2,}/);
-      return blocks.map(b => {
+      let renderedHtml = blocks.map(b => {
         const trimmed = b.trim();
         if (!trimmed) return '';
 
@@ -2514,6 +2702,9 @@
 
         const blockMatch = trimmed.match(/^@@MATH_BLOCK_(\d+)@@$/);
         if (blockMatch) return mathBlocks[Number(blockMatch[1])] || '';
+
+        const diagMatch = trimmed.match(/^@@DIAGRAM_BLOCK_(\d+)@@$/);
+        if (diagMatch) return diagBlocks[Number(diagMatch[1])] || '';
 
         if (trimmed.startsWith('$$') && trimmed.endsWith('$$') && trimmed.length > 4) {
           const inner = trimmed.slice(2, -2);
@@ -2569,6 +2760,15 @@
         const joined = lines.map(l => formatInlineMarkdown(l)).join('<br>');
         return `<p>${joined}</p>`;
       }).join('');
+
+      for (const d of diagList) {
+        const id = String(d.id).trim();
+        if (!renderedDiagIds.has(id)) {
+          renderedHtml += renderDiagramFigure(d);
+          renderedDiagIds.add(id);
+        }
+      }
+      return renderedHtml;
     }
 
     // =========================================================================
@@ -3136,8 +3336,8 @@
             <span class="tag-crumb">${escapeHtml(mod.tag_path_key)}</span>
             ${(partPillHtml || badgePillHtml) ? `<div class="mod-top-pills">${partPillHtml}${badgePillHtml}</div>` : ''}
           </div>
-          <h3>${escapeHtml(mod.title)}</h3>
-          <p class="mod-summary">${escapeHtml(mod.summary)}</p>
+          <h3>${formatInlineMarkdown(mod.title)}</h3>
+          <p class="mod-summary">${formatInlineMarkdown(mod.summary)}</p>
           ${prereqHtml}
           <div class="mod-progress-box">
             <div class="mod-progress-meta">
@@ -3257,13 +3457,13 @@
           return `
             <div class="syllabus-chunk-item ${isCurrent ? 'current' : (isDone ? 'done' : '')}" onclick="jumpToSyllabusChunk(${idx})">
               <span>${icon}</span>
-              <span>${idx + 1}. ${escapeHtml(ch.title)}</span>
+              <span>${idx + 1}. ${formatInlineMarkdown(ch.title)}</span>
             </div>
           `;
         }).join('');
         syllabusHtml += `
           <div class="syllabus-sec">
-            <div class="syllabus-sec-title">Section ${sIdx + 1}: ${escapeHtml(sec.title)}</div>
+            <div class="syllabus-sec-title">Section ${sIdx + 1}: ${formatInlineMarkdown(sec.title)}</div>
             ${chunkItems}
           </div>
         `;
@@ -3391,11 +3591,11 @@
       return `
         <article class="chunk-card">
           <div class="section-kicker">
-            Section ${entry.section_number}: ${escapeHtml(entry.section_title)} · Chunk ${entry.chunk_number} of ${totalChunks}
+            Section ${entry.section_number}: ${formatInlineMarkdown(entry.section_title)} · Chunk ${entry.chunk_number} of ${totalChunks}
           </div>
-          <h3 class="chunk-title">${escapeHtml(ch.title)}</h3>
+          <h3 class="chunk-title">${formatInlineMarkdown(ch.title)}</h3>
           ${termsHtml}
-          <div class="prose">${renderMarkdown(ch.content_markdown)}</div>
+          <div class="prose">${renderMarkdown(ch.content_markdown, ch.diagrams)}</div>
           ${auditHtml}
         </article>
       `;
